@@ -70,3 +70,6 @@ test-recording.mp4
 test-recording.log
 altstore-sources.md
 local-build.sh
+# Local MITM chain used by anisette probes (machine-specific, never commit)
+_apple_chain.pem
+__pycache__/
