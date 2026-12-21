@@ -659,6 +659,12 @@ private extension AuthenticationOperation
         // (SideStore#345, #199) point at the anisette server, and it is the
         // same remedy as -80043/-80044/-80045: switch to the next server.
         // Without it a -36607 dead-ends the sign-in with no other recovery.
+        //
+        // -20209 is deliberately NOT here: it means Apple locked the account
+        // for security reasons ("This Apple Account has been locked ... Visit
+        // iForgot"). Switching servers and retrying is the opposite of what
+        // the user should do — repeated attempts extend the lock. Surface it
+        // unchanged so the user goes to iForgot instead of hammering sign-in.
         return [-80043, -80044, -80045, -36607].contains(nsError.code)
     }
     
