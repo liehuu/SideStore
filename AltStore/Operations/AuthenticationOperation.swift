@@ -653,7 +653,13 @@ private extension AuthenticationOperation
     {
         let nsError = error as NSError
         guard nsError.domain == ALTUnderlyingAppleAPIErrorDomain else { return false }
-        return [-80043, -80044, -80045].contains(nsError.code)
+        // -36607 is GrandSlam's "Unable to sign you in to your Apple Account.
+        // Please try again later." — a refusal of this anisette/server, not a
+        // wrong password (the credentials are never reached). Historic issues
+        // (SideStore#345, #199) point at the anisette server, and it is the
+        // same remedy as -80043/-80044/-80045: switch to the next server.
+        // Without it a -36607 dead-ends the sign-in with no other recovery.
+        return [-80043, -80044, -80045, -36607].contains(nsError.code)
     }
     
     func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTTeam, Swift.Error>) -> Void)

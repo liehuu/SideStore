@@ -117,7 +117,7 @@ def main():
             flag = "PASS" if ok else "**MISMATCH**"
             if not ok:
                 failures += 1
-            print(f"{flag:12} {name:22} UA={ua_name:19} http={st:<5} expected={expected:<4} {extra}")
+            print(f"{flag:12} {name:22} UA={ua_name:19} http={str(st):<5} expected={expected:<4} {extra}")
         print()
 
 
