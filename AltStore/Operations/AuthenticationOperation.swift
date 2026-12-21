@@ -616,6 +616,26 @@ private extension AuthenticationOperation
                                               allowAnisetteServerSwitch: allowAnisetteServerSwitch,
                                               completionHandler: completionHandler)
                     }
+                    else if let error = error, Self.isTransientSignInRefusal(error)
+                    {
+                        // -36607: Apple refused this sign-in and the account is
+                        // near the risk-control threshold. Do NOT switch
+                        // servers and do NOT retry — repeated attempts are what
+                        // turn -36607 into -20209 (locked account).
+                        //
+                        // Replace the generic Apple message with an actionable
+                        // one so the user stops instead of tapping sign-in again.
+                        let nsError = error as NSError
+                        let message = "Apple refused this sign-in (-36607). " +
+                                      "The account may be near Apple's risk-control threshold, " +
+                                      "so do not retry repeatedly — wait a few hours or until " +
+                                      "tomorrow and try once. If it keeps happening, check your " +
+                                      "account at account.apple.com first."
+                        let guided = NSError(domain: nsError.domain,
+                                             code: nsError.code,
+                                             userInfo: [NSLocalizedDescriptionKey: message])
+                        completionHandler(.failure(guided))
+                    }
                     else
                     {
                         completionHandler(.failure(error ?? OperationError.unknown()))
@@ -653,19 +673,33 @@ private extension AuthenticationOperation
     {
         let nsError = error as NSError
         guard nsError.domain == ALTUnderlyingAppleAPIErrorDomain else { return false }
-        // -36607 is GrandSlam's "Unable to sign you in to your Apple Account.
-        // Please try again later." — a refusal of this anisette/server, not a
-        // wrong password (the credentials are never reached). Historic issues
-        // (SideStore#345, #199) point at the anisette server, and it is the
-        // same remedy as -80043/-80044/-80045: switch to the next server.
-        // Without it a -36607 dead-ends the sign-in with no other recovery.
-        //
         // -20209 is deliberately NOT here: it means Apple locked the account
         // for security reasons ("This Apple Account has been locked ... Visit
         // iForgot"). Switching servers and retrying is the opposite of what
         // the user should do — repeated attempts extend the lock. Surface it
         // unchanged so the user goes to iForgot instead of hammering sign-in.
-        return [-80043, -80044, -80045, -36607].contains(nsError.code)
+        //
+        // -36607 is NOT here either. It means Apple is refusing the sign-in
+        // for this account/identity combination, and the account is already
+        // near the risk-control threshold (Expo/EAS traced the same code to
+        // "Apple locking accounts using legacy headers", and repeated sign-in
+        // attempts soft-lock the account). Auto-switching servers would keep
+        // trying while the account is already flagged — that is what pushed
+        // one account to -20209 in the first place. Surface it with a
+        // "stop and wait" message instead (see isTransientSignInRefusal).
+        return [-80043, -80044, -80045].contains(nsError.code)
+    }
+
+    /// True when `error` is -36607: Apple refused this sign-in and the account
+    /// is near the risk-control threshold.
+    ///
+    /// The only safe response is to stop: no server switch, no retry. Repeated
+    /// attempts are what turn a -36607 into a -20209 (locked account).
+    static func isTransientSignInRefusal(_ error: Error) -> Bool
+    {
+        let nsError = error as NSError
+        guard nsError.domain == ALTUnderlyingAppleAPIErrorDomain else { return false }
+        return nsError.code == -36607
     }
     
     func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTTeam, Swift.Error>) -> Void)
