@@ -219,7 +219,8 @@ public final class NBAnisetteClient {
 
     /// 供服务器列表页使用的异步封装：优先实时拉 NB 的 loginServers，
     /// 失败则回退到内置的 ServerIndex 枚举（保证离线可用）。
-    func serverListEntries() async -> [Server] {
+    /// 同时在刷新时检测"上次选的服务器是否被 NB 挪了位置"，返回提示文案。
+    func serverListEntries() async -> (servers: [Server], driftNotice: String?) {
         udid = NBAnisetteClient.stableUDID()
         let live: [String]? = await withCheckedContinuation { cont in
             fetchLoginServers { result in
@@ -232,12 +233,27 @@ public final class NBAnisetteClient {
             }
         }
         if let live = live {
-            // 记下这次 live 列表，供续签时检测编号漂移
+            // 先比对旧映射，再写入新映射：这样才有"变化"可报
+            let oldMap = NBAnisetteClient.serverNameMap()
+            var notice: String? = nil
+            if !oldMap.isEmpty,
+               let selIndex = NBAnisetteClient.selectedServerIndex(),
+               let selName = NBAnisetteClient.selectedServerName(),
+               selIndex >= 0, selIndex < oldMap.count {
+                if oldMap[selIndex] == selName,
+                   selIndex < live.count, live[selIndex] != selName {
+                    notice = "NB 服务器编号已变：nb://\(selIndex) 现在是「\(live[selIndex])」（原「\(selName)」）。如需继续用原服务器请重新选择。"
+                    if let newIdx = live.firstIndex(of: selName) {
+                        notice! += "原服务器现在在 nb://\(newIdx)。"
+                    }
+                }
+            }
             NBAnisetteClient.saveServerNameMap(live)
-            return live.enumerated().map { Server(name: displayName(for: $0.element),
-                                                   address: "nb://\($0.offset)") }
+            let servers = live.enumerated().map {
+                Server(name: displayName(for: $0.element), address: "nb://\($0.offset)") }
+            return (servers, notice)
         }
-        return ServerIndex.allCases.map { Server(name: $0.displayName, address: "nb://\($0.rawValue)") }
+        return (ServerIndex.allCases.map { Server(name: $0.displayName, address: "nb://\($0.rawValue)") }, nil)
     }
 
     // MARK: - 服务器名字映射（检测编号漂移）
@@ -269,31 +285,6 @@ public final class NBAnisetteClient {
 
     static func selectedServerName() -> String? {
         UserDefaults.standard.string(forKey: selectedNameDefaultsKey)
-    }
-
-    /// 检查当前选中的 serverIdx 是否仍对应原来选的名字。
-    /// 返回 (当前名字, 期望名字)；没记录过名字时返回 nil。
-    static func driftForServerIndex(_ index: Int) -> (current: String, expected: String)? {
-        let map = serverNameMap()
-        guard index >= 0, index < map.count else { return nil }
-        let current = map[index]
-        guard let expected = selectedServerName(), !expected.isEmpty else {
-            // 升级前选中的（没记过名字）：用当前映射补上基线
-            UserDefaults.standard.set(current, forKey: selectedNameDefaultsKey)
-            UserDefaults.standard.set(index, forKey: "NBAnisetteClient.selectedServerIndex")
-            return nil
-        }
-        // 只比对"用户当时选中的那个下标"。如果用户之后换了别的 nb://N，
-        // rememberSelection 会更新索引，这里就不该拿旧名字比较旧下标。
-        if let selIndex = selectedServerIndex(), selIndex != index {
-            return nil
-        }
-        return current == expected ? nil : (current, expected)
-    }
-
-    /// 在映射里找某个名字当前的下标。
-    static func indexOfServerNamed(_ name: String) -> Int? {
-        serverNameMap().firstIndex { $0 == name }
     }
 
     /// NB 返回的名字可能很长 / 重复，这里只做轻微规整；保持原样以便用户辨认。

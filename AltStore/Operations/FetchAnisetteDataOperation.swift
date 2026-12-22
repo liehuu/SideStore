@@ -227,20 +227,9 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
         }
     }
 
-    /// NB 通道的实际取数：先检测编号漂移（NB 重排过服务器列表），再取 anisette。
-    private func performNBAnisetteFetch(idx: Int, viewContext: UIViewController?) {
-        // 编号漂移检查：NB 重排服务器列表后，nb://N 可能已经指向另一台。
-        // 续签是后台跑的，用户看不到列表变化，所以这里把漂移暴露出来
-        // （日志 + toast），并把选中的名字记到新下标上，下次对得上就不再报。
-        if let drift = NBAnisetteClient.driftForServerIndex(idx) {
-            self.printOut("NB server index drift: nb://\(idx) now \"\(drift.current)\", expected \"\(drift.expected)\"")
-            self.showToast(viewContext: viewContext, message: "NB 服务器编号已变：nb://\(idx) 现在是「\(drift.current)」（原「\(drift.expected)」）")
-            if let newIdx = NBAnisetteClient.indexOfServerNamed(drift.expected) {
-                NBAnisetteClient.rememberSelection(name: drift.expected, index: newIdx)
-                self.printOut("NB selection re-pinned: \"\(drift.expected)\" → nb://\(newIdx)")
-            }
-        }
-
+    /// NB 通道的实际取数：与 NB App 一致，只发 anisette，不拉服务器列表。
+    /// 编号漂移检测放在列表页刷新时（serverListEntries）做，不拖慢续签。
+    private func performNBAnisetteFetch() {
         NBAnisetteClient.shared.fetchAnisetteData { result in
             switch result {
             case .success(let payload):
@@ -498,14 +487,9 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
             self.printOut("NB direct anisette: serverIdx=\(idx)")
             NBAnisetteClient.shared.udid = NBAnisetteClient.stableUDID()
 
-            // 先静默拉一次 NB 的 loginServers 更新映射，再比对漂移。
-            // 续签是后台跑的，用户不会进列表页，所以漂移只能在这里发现。
-            NBAnisetteClient.shared.fetchLoginServers { namesResult in
-                if case .success(let names) = namesResult, !names.isEmpty {
-                    NBAnisetteClient.saveServerNameMap(names)
-                }
-                self.performNBAnisetteFetch(idx: idx, viewContext: viewContext)
-            }
+            // 与 NB App 行为一致：续签只发 anisette，不拉服务器列表。
+            // 编号漂移检测改为纯本地比对（打开列表页刷新时已更新映射）。
+            self.performNBAnisetteFetch()
             return
         }
 

@@ -28,6 +28,8 @@ class AnisetteViewModel: ObservableObject {
 
     @Published var source: String = "https://servers.sidestore.io/servers.json"
     @Published var servers: [Server] = []
+    @Published var driftNotice: String? = nil
+    static var lastDriftNotice: String? = nil
     
     init() {
         // using the custom Anisette list
@@ -44,6 +46,7 @@ class AnisetteViewModel: ObservableObject {
                 let anisetteServers = try await AnisetteViewModel.getListOfServers(serverSource: self.source)
                 // Update UI-related state on the main thread
                 self.servers = anisetteServers
+                self.driftNotice = AnisetteViewModel.lastDriftNotice
                 print("AnisetteViewModel: Server list refresh request completed for sourceURL: \(self.source)")
                 completionHandler(.success(()))
             } catch {
@@ -59,6 +62,7 @@ class AnisetteViewModel: ObservableObject {
         do {
             let anisetteServers = try await AnisetteViewModel.getListOfServers(serverSource: self.source)
             self.servers = anisetteServers
+            self.driftNotice = AnisetteViewModel.lastDriftNotice
         } catch {
             print("AnisetteViewModel: refresh failed: \(error)")
         }
@@ -71,7 +75,9 @@ class AnisetteViewModel: ObservableObject {
         // 优先向 NB 的 nb9527_config 要 loginServers 名单，下标就是 serverIdx；
         // NB 那边增删服务器后，打开本页 / 点 Refresh 就能看到最新列表。
         // 拉不到时回退到内置的 ServerIndex 枚举，保证离线也能用。
-        let nbEntries = await NBAnisetteClient.shared.serverListEntries()
+        let nbResult = await NBAnisetteClient.shared.serverListEntries()
+        let nbEntries = nbResult.servers
+        AnisetteViewModel.lastDriftNotice = nbResult.driftNotice
 
         guard let url = URL(string: serverSource) else {
             UserDefaults.standard.menuAnisetteServersList = nbEntries.map(\.address)
@@ -140,6 +146,15 @@ struct AnisetteServersView: View {
                     viewModel.getCurrentListOfServers(refreshCallback)
                 }
             VStack {
+                if let notice = viewModel.driftNotice, !notice.isEmpty {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundColor(.primary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(UIColor.secondarySystemBackground)))
+                        .padding(.horizontal)
+                }
                 if #available(iOS 16.0, *) {
                     SwiftUI.List($viewModel.servers, id: \.address, selection: $selected) { server in
                         HStack {
