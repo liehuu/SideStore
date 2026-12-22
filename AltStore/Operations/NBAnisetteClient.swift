@@ -111,31 +111,32 @@ public final class NBAnisetteClient {
 
     public typealias Completion = (Result<[String: String], Error>) -> Void
 
-    /// 取一份新的 anisette 数据（SideStore V1 字段名，可直接喂给 extractAnisetteData）
-    public func fetchAnisetteData(completion: @escaping Completion) {
+    /// 给 NB 的 /nb/app 发一个加密请求，返回解密后的整个 envelope（code/data/msg）。
+    /// 所有 NB 方法共用这一段：加密请求体 → E→- 混淆 → POST → base64 解 → AES 解密。
+    private func post(method: String, extraParams: [String: Any],
+                      completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard !udid.isEmpty else {
             completion(.failure(NBAnisetteError.missingUDID))
             return
         }
-        let params: [String: Any] = [
-            "method": "nb9527_anisette",
-            "params": [
-                "mainEmbedded": false,
-                "udid": udid,
-                "apiVersion": "1.0",
-                "productType": "iPhone12,3",
-                "serverIdx": String(serverIndex),
-                "mainBundleID": NBAnisetteClient.appBundleID,
-                "osVersion": "17.0.3",
-                "deviceType": "iPhone",
-                "phoneName": "iPhone",
-                "lang": "zh-cn",
-                "appVersion": NBAnisetteClient.appVersion,
-                "build": NBAnisetteClient.build,
-            ] as [String: Any],
+        var params: [String: Any] = [
+            "mainEmbedded": false,
+            "udid": udid,
+            "apiVersion": "1.0",
+            "productType": "iPhone12,3",
+            "serverIdx": String(serverIndex),
+            "mainBundleID": NBAnisetteClient.appBundleID,
+            "osVersion": "17.0.3",
+            "deviceType": "iPhone",
+            "phoneName": "iPhone",
+            "lang": "zh-cn",
+            "appVersion": NBAnisetteClient.appVersion,
+            "build": NBAnisetteClient.build,
         ]
+        for (k, v) in extraParams { params[k] = v }
 
-        guard let plaintext = try? JSONSerialization.data(withJSONObject: params, options: []) else {
+        let paramsDict: [String: Any] = ["method": method, "params": params]
+        guard let plaintext = try? JSONSerialization.data(withJSONObject: paramsDict, options: []) else {
             completion(.failure(NBAnisetteError.cryptoFailed))
             return
         }
@@ -184,46 +185,109 @@ public final class NBAnisetteClient {
                 completion(.failure(NBAnisetteError.serverRejected(code: code, message: msg)))
                 return
             }
-            // data 有时是 JSON 字符串，有时是对象
-            var inner: [String: Any]?
-            if let dict = envelope["data"] as? [String: Any] {
-                inner = dict
-            } else if let str = envelope["data"] as? String,
-                      let d = str.data(using: .utf8),
-                      let dict = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                inner = dict
-            }
-            guard let payload = inner else {
-                completion(.failure(NBAnisetteError.noPayload))
-                return
-            }
-
-            // 转成 SideStore 认识的字段名
-            var out: [String: String] = [:]
-            let mapping: [(String, String)] = [
-                ("X-Apple-I-MD-M",        "X-Apple-I-MD-M"),
-                ("X-Apple-I-MD",          "X-Apple-I-MD"),
-                ("X-Apple-I-MD-LU",       "X-Apple-I-MD-LU"),
-                ("X-Apple-I-MD-RINFO",    "X-Apple-I-MD-RINFO"),
-                ("X-Mme-Device-Id",       "X-Mme-Device-Id"),
-                ("X-Apple-I-SRL-NO",      "X-Apple-I-SRL-NO"),
-                ("X-MMe-Client-Info",     "X-MMe-Client-Info"),
-                ("X-Apple-Locale",        "X-Apple-Locale"),
-                ("X-Apple-I-TimeZone",    "X-Apple-I-TimeZone"),
-                ("X-Apple-I-Client-Time", "X-Apple-I-Client-Time"),
-            ]
-            for (src, dst) in mapping {
-                if let v = payload[src] as? String, !v.isEmpty {
-                    out[dst] = v
-                }
-            }
-            guard out["X-Apple-I-MD"] != nil, out["X-Apple-I-MD-M"] != nil else {
-                completion(.failure(NBAnisetteError.incompletePayload))
-                return
-            }
-            completion(.success(out))
+            completion(.success(envelope))
         }.resume()
     }
+
+    /// 从 NB 配置接口实时拉取服务器名单（下标即 serverIdx）。
+    /// 拉不到时返回 nil，调用方回退到内置列表。
+    public func fetchLoginServers(completion: @escaping (Result<[String], Error>) -> Void) {
+        post(method: "nb9527_config", extraParams: [:]) { result in
+            switch result {
+            case .failure(let e):
+                completion(.failure(e))
+            case .success(let envelope):
+                var data = envelope["data"]
+                if let str = data as? String, let d = str.data(using: .utf8),
+                   let decoded = try? JSONSerialization.jsonObject(with: d) {
+                    data = decoded
+                }
+                guard let dict = data as? [String: Any],
+                      let list = dict["loginServers"] as? [String] else {
+                    completion(.failure(NBAnisetteError.noServers))
+                    return
+                }
+                completion(.success(list))
+            }
+        }
+    }
+
+    /// 供服务器列表页使用的异步封装：优先实时拉 NB 的 loginServers，
+    /// 失败则回退到内置的 ServerIndex 枚举（保证离线可用）。
+    public func serverListEntries() async -> [Server] {
+        udid = NBAnisetteClient.stableUDID()
+        let live: [String]? = await withCheckedContinuation { cont in
+            fetchLoginServers { result in
+                switch result {
+                case .success(let names) where !names.isEmpty:
+                    cont.resume(returning: names)
+                default:
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+        if let live = live {
+            return live.enumerated().map { Server(name: displayName(for: $0.element),
+                                                   address: "nb://\($0.offset)") }
+        }
+        return ServerIndex.allCases.map { Server(name: $0.displayName, address: "nb://\($0.rawValue)") }
+    }
+
+    /// NB 返回的名字可能很长 / 重复，这里只做轻微规整；保持原样以便用户辨认。
+    private func displayName(for raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "NB" : "NB · \(trimmed)"
+    }
+
+    /// 取一份新的 anisette 数据（SideStore V1 字段名，可直接喂给 extractAnisetteData）
+    public func fetchAnisetteData(completion: @escaping Completion) {
+        post(method: "nb9527_anisette", extraParams: [:]) { result in
+            switch result {
+            case .failure(let e):
+                completion(.failure(e))
+            case .success(let envelope):
+                // data 有时是 JSON 字符串，有时是对象
+                var inner: [String: Any]?
+                if let dict = envelope["data"] as? [String: Any] {
+                    inner = dict
+                } else if let str = envelope["data"] as? String,
+                          let d = str.data(using: .utf8),
+                          let dict = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    inner = dict
+                }
+                guard let payload = inner else {
+                    completion(.failure(NBAnisetteError.noPayload))
+                    return
+                }
+
+                // 转成 SideStore 认识的字段名
+                var out: [String: String] = [:]
+                let mapping: [(String, String)] = [
+                    ("X-Apple-I-MD-M",        "X-Apple-I-MD-M"),
+                    ("X-Apple-I-MD",          "X-Apple-I-MD"),
+                    ("X-Apple-I-MD-LU",       "X-Apple-I-MD-LU"),
+                    ("X-Apple-I-MD-RINFO",    "X-Apple-I-MD-RINFO"),
+                    ("X-Mme-Device-Id",       "X-Mme-Device-Id"),
+                    ("X-Apple-I-SRL-NO",      "X-Apple-I-SRL-NO"),
+                    ("X-MMe-Client-Info",     "X-MMe-Client-Info"),
+                    ("X-Apple-Locale",        "X-Apple-Locale"),
+                    ("X-Apple-I-TimeZone",    "X-Apple-I-TimeZone"),
+                    ("X-Apple-I-Client-Time", "X-Apple-I-Client-Time"),
+                ]
+                for (src, dst) in mapping {
+                    if let v = payload[src] as? String, !v.isEmpty {
+                        out[dst] = v
+                    }
+                }
+                guard out["X-Apple-I-MD"] != nil, out["X-Apple-I-MD-M"] != nil else {
+                    completion(.failure(NBAnisetteError.incompletePayload))
+                    return
+                }
+                completion(.success(out))
+            }
+        }
+    }
+
 
     // MARK: - 加解密
 
@@ -289,6 +353,7 @@ public enum NBAnisetteError: LocalizedError {
     case badBase64
     case noPayload
     case incompletePayload
+    case noServers
     case serverRejected(code: Int, message: String)
 
     public var errorDescription: String? {
@@ -300,6 +365,7 @@ public enum NBAnisetteError: LocalizedError {
         case .badBase64:              return "NB anisette: 响应不是合法 base64"
         case .noPayload:              return "NB anisette: 响应缺少 data"
         case .incompletePayload:      return "NB anisette: anisette 字段不完整"
+        case .noServers:              return "NB anisette: 配置里没有 loginServers"
         case .serverRejected(let c, let m): return "NB anisette: 服务器拒绝 code=\(c) \(m)"
         }
     }

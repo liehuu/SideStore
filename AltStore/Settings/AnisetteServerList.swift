@@ -53,16 +53,25 @@ class AnisetteViewModel: ObservableObject {
         }
     }
     
+    /// 下拉刷新用：等真正拉完再返回，SwiftUI 的 spinner 才会在结束后收起。
+    @MainActor
+    func refreshNow() async {
+        do {
+            let anisetteServers = try await AnisetteViewModel.getListOfServers(serverSource: self.source)
+            self.servers = anisetteServers
+        } catch {
+            print("AnisetteViewModel: refresh failed: \(error)")
+        }
+    }
+
     static func getListOfServers(serverSource: String) async throws -> [Server] {
         var aniServers: [Server] = []
 
-        // MARK: NB 直连条目
-        // 本地内置，不依赖远程列表是否可用。选中后由 NBAnisetteClient
-        // 直接调 NB 的 /nb/app 取 anisette，不需要中转服务器。
-        var nbEntries = [Server]()
-        for idx in NBAnisetteClient.ServerIndex.allCases {
-            nbEntries.append(Server(name: idx.displayName, address: "nb://\(idx.rawValue)"))
-        }
+        // MARK: NB 直连条目（实时拉取）
+        // 优先向 NB 的 nb9527_config 要 loginServers 名单，下标就是 serverIdx；
+        // NB 那边增删服务器后，打开本页 / 点 Refresh 就能看到最新列表。
+        // 拉不到时回退到内置的 ServerIndex 枚举，保证离线也能用。
+        let nbEntries = await NBAnisetteClient.shared.serverListEntries()
 
         guard let url = URL(string: serverSource) else {
             UserDefaults.standard.menuAnisetteServersList = nbEntries.map(\.address)
@@ -118,6 +127,11 @@ struct AnisetteServersView: View {
     var errorCallback: () -> ()
     var refreshCallback: (Result<Void, any Error>) -> Void
 
+    /// 下拉刷新：重新拉 NB 的 loginServers 与远程服务器列表
+    private func refreshServers() async {
+        await viewModel.refreshNow()
+    }
+
     var body: some View {
         ZStack {
             Color(UIColor.systemBackground)
@@ -159,6 +173,10 @@ struct AnisetteServersView: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .listRowBackground(Color(UIColor.systemBackground))
+                    .refreshable {
+                        // 下拉刷新：重新拉 NB 的 loginServers + 远程列表
+                        await refreshServers()
+                    }
                 } else {
                     List(selection: $selected) {
                         ForEach($viewModel.servers, id: \.name) { server in
@@ -179,6 +197,9 @@ struct AnisetteServersView: View {
                         .shadow(color: Color.black.opacity(0.2), radius: 5, x: 0, y: 5)
                     }
                     .listStyle(.plain)
+                    .refreshable {
+                        await refreshServers()
+                    }
                 }
                 
                 VStack(spacing: 16) {
