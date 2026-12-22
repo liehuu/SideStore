@@ -148,7 +148,7 @@ public extension UserDefaults
             // FIX(ani-80043-match): the old default is dead (HTTP 500/502 on
             // 2026-11-25). Start on SideStore's Mac server, which provisioned a
             // fresh identity and passed Apple's GSA check in a full probe.
-            #keyPath(UserDefaults.menuAnisetteURL): "https://new.ani.sidestore.io",
+            #keyPath(UserDefaults.menuAnisetteURL): "nb://3",
             #keyPath(UserDefaults.isCowExploitSupported): isMacDirtyCowSupported,
             #keyPath(UserDefaults.permissionCheckingDisabled): permissionCheckingDisabled,
             #keyPath(UserDefaults._preferredAppSorting): preferredAppSorting.rawValue,

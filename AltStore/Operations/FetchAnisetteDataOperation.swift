@@ -131,6 +131,14 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
                 }
             }
 
+            // MARK: NB 直连：nb:// 不是真的 HTTP 服务器，跳过 V3 provisioning，
+            // 直接走 fetchAnisetteV1 里的 NB 分支（NBAnisetteClient）。
+            if urlString.lowercased().hasPrefix("nb://") {
+                self.printOut("NB direct mode → skipping V3 provisioning")
+                self.fetchAnisetteV1()
+                return
+            }
+
             if let identifier = Keychain.shared.identifier,
                let adiPb = Keychain.shared.adiPb {
                 self.fetchAnisetteV3(identifier, adiPb)
@@ -154,6 +162,12 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
 
     func getAnisetteServerUrl(_ viewContext: UIViewController?, completion: @escaping (String?, Error?) -> Void) {
         var serverUrls = UserDefaults.standard.menuAnisetteServersList
+
+        // NB 直连条目始终可用：远程列表还没拉到或为空时，至少回退到内置默认
+        if serverUrls.isEmpty {
+            serverUrls = [AnisetteManager.defaultURL]
+        }
+
         let currentServer = UserDefaults.standard.menuAnisetteURL
 
         // Prioritize the current server by moving it to the top of the list
@@ -253,6 +267,12 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
     }
 
     func pingServer(_ url: URL, completion: @escaping (Bool, Error?) -> Void) {
+        // MARK: NB 直连：nb:// 是内置通道，不需要网络探测
+        if url.scheme?.lowercased() == "nb" {
+            completion(true, nil)
+            return
+        }
+
         var request = URLRequest(url: url)
         request.timeoutInterval = 10 // Timeout after 10 seconds
         
@@ -433,6 +453,36 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
     
     func fetchAnisetteV1() {
         self.printOut("Fetching anisette V1")
+
+        // MARK: NB 直连分支
+        // 选中 NB 服务器时，不走 URLSession，改为本地调 NB 的 /nb/app 接口。
+        // NB 服务端代替客户端去要 anisette 数据，客户端只需要发一个 serverIdx。
+        // 见 NBAnisetteClient.swift 里的协议说明。
+        if let url = self.url, url.scheme?.lowercased() == "nb" {
+            // nb://3 → serverIdx 3
+            if let host = url.host, let idx = Int(host) {
+                NBAnisetteClient.shared.serverIndex = idx
+            }
+            self.printOut("NB direct anisette: serverIdx=\(NBAnisetteClient.shared.serverIndex)")
+            NBAnisetteClient.shared.udid = NBAnisetteClient.stableUDID()
+            NBAnisetteClient.shared.fetchAnisetteData { result in
+                switch result {
+                case .success(let payload):
+                    do {
+                        let data = try JSONSerialization.data(withJSONObject: payload, options: [])
+                        try self.extractAnisetteData(data, nil, v3: false)
+                    } catch let error as NSError {
+                        self.printOut("NB anisette parse failed: \(error.localizedDescription)")
+                        self.finish(.failure(error))
+                    }
+                case .failure(let error):
+                    self.printOut("NB anisette failed: \(error.localizedDescription)")
+                    self.finish(.failure(error))
+                }
+            }
+            return
+        }
+
         guard let url = self.url else {
             self.printOut("fetchAnisetteV1 aborted: server URL is nil")
             self.finish(.failure(OperationError.anisetteV1Error(message: "Anisette server URL is missing")))

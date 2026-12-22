@@ -1,0 +1,306 @@
+//
+//  NBAnisetteClient.swift
+//  SideStore
+//
+//  NB全能助手 anisette 直连客户端
+//
+//  从 NB 的 /nb/app 接口取 anisette 数据，不需要任何中转服务器。
+//  协议来源：逆向 XNZS 3.9.1 (com.nbmaster.app)
+//
+//  密钥构造（从二进制还原）：
+//      base64decode("UmZnOVRHVXNVcld5M01QVA==") = "Rfg9TGUsUrWy3MPT"
+//      把 "T" 替换成 "i"                        = "Rfg9iGUsUrWy3MPi"
+//      末尾拼接 "nbsigner"                      = "Rfg9iGUsUrWy3MPinbsigner"
+//      MD5 得到 32 位小写 hex                   = 5cd8b43a5f01927b063ad3f8efc1658d
+//      key = 前 16 个 hex 字符（当 ASCII 用）
+//      iv  = 后 16 个 hex 字符（当 ASCII 用）
+//  算法 AES-128-CBC / PKCS7
+//
+//  请求体额外混淆：hex 里的 'E' 全部替换成 '-'，服务端会还原。
+//
+
+import Foundation
+import CommonCrypto
+
+public final class NBAnisetteClient {
+
+    public static let shared = NBAnisetteClient()
+
+    /// NB 后端的 anisette 服务器索引，对应服务端 loginServers 列表。
+    public enum ServerIndex: Int, CaseIterable {
+        case sideStoreNew        = 0
+        case jkcoxson            = 1
+        case jkcoxsonWindowsADI  = 2
+        case iLoader             = 3
+        case stikStore           = 4
+        case stikStore2          = 5
+        case lillq               = 6
+        case sideStore1215       = 7
+        case sideStoreApp1215    = 8
+        case sideStoreZip1215    = 9
+        case sideStoreXyz1215    = 10
+        case nythepegasus1215    = 11
+        case stex1215            = 12
+        case idhServer1215       = 13
+        case pythonplayer1215    = 14
+        case jayden1215          = 15
+        case ethxnOmnisette1215  = 16
+        case uwucloud1215        = 17
+
+        public var displayName: String {
+            switch self {
+            case .sideStoreNew:       return "NB · SideStore (New)"
+            case .jkcoxson:           return "NB · jkcoxson"
+            case .jkcoxsonWindowsADI: return "NB · jkcoxson (Windows ADI)"
+            case .iLoader:            return "NB · iLoader"
+            case .stikStore:          return "NB · StikStore"
+            case .stikStore2:         return "NB · StikStore 2"
+            case .lillq:              return "NB · lillq"
+            case .sideStore1215:      return "NB · SideStore (2026-12-15)"
+            case .sideStoreApp1215:   return "NB · SideStore .app"
+            case .sideStoreZip1215:   return "NB · SideStore .zip"
+            case .sideStoreXyz1215:   return "NB · SideStore .xyz"
+            case .nythepegasus1215:   return "NB · nythepegasus"
+            case .stex1215:           return "NB · SteX"
+            case .idhServer1215:      return "NB · iDH Server"
+            case .pythonplayer1215:   return "NB · pythonplayer123"
+            case .jayden1215:         return "NB · Jayden's Server"
+            case .ethxnOmnisette1215: return "NB · ethxn's omnisette"
+            case .uwucloud1215:       return "NB · uwucloud"
+            }
+        }
+    }
+
+    // MARK: - 协议常量
+
+    private static let endpoint = URL(string: "http://nbtool8.com:9527/nb/app")!
+    private static let appBundleID = "com.nbmaster.app"
+    private static let appVersion = "3.9.1"
+    private static let build = "1"
+
+    /// NB 的 anisette 服务器索引。3 = iLoader（实测稳定）。
+    public var serverIndex: Int = 3
+
+    /// 设备 UDID。NB 不校验真伪，但 X-Mme-Device-Id 由它派生，
+    /// 所以必须固定，不能每次随机，否则 Apple 会话会因 machineID 变化失效。
+    public var udid: String = ""
+
+    private init() {}
+
+    // MARK: - 密钥
+
+    private static let aesKey: [UInt8] = {
+        let seed = "Rfg9iGUsUrWy3MPinbsigner"
+        let digest = NBAnisetteClient.md5(Array(seed.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()   // 32 chars
+        // 取 hex 字符串的前/后 16 个字符，按其 ASCII 字节当 key / iv
+        let keyHex = String(hex.prefix(16))
+        let ivHex = String(hex.suffix(16))
+        return Array(keyHex.utf8)
+    }()
+
+    private static let aesIV: [UInt8] = {
+        let seed = "Rfg9iGUsUrWy3MPinbsigner"
+        let digest = NBAnisetteClient.md5(Array(seed.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let ivHex = String(hex.suffix(16))
+        return Array(ivHex.utf8)
+    }()
+
+    // MARK: - 对外接口
+
+    public typealias Completion = (Result<[String: String], Error>) -> Void
+
+    /// 取一份新的 anisette 数据（SideStore V1 字段名，可直接喂给 extractAnisetteData）
+    public func fetchAnisetteData(completion: @escaping Completion) {
+        guard !udid.isEmpty else {
+            completion(.failure(NBAnisetteError.missingUDID))
+            return
+        }
+        let params: [String: Any] = [
+            "method": "nb9527_anisette",
+            "params": [
+                "mainEmbedded": false,
+                "udid": udid,
+                "apiVersion": "1.0",
+                "productType": "iPhone12,3",
+                "serverIdx": String(serverIndex),
+                "mainBundleID": NBAnisetteClient.appBundleID,
+                "osVersion": "17.0.3",
+                "deviceType": "iPhone",
+                "phoneName": "iPhone",
+                "lang": "zh-cn",
+                "appVersion": NBAnisetteClient.appVersion,
+                "build": NBAnisetteClient.build,
+            ] as [String: Any],
+        ]
+
+        guard let plaintext = try? JSONSerialization.data(withJSONObject: params, options: []) else {
+            completion(.failure(NBAnisetteError.cryptoFailed))
+            return
+        }
+        guard let cipher = try? NBAnisetteClient.aesCBCEncrypt([UInt8](plaintext)) else {
+            completion(.failure(NBAnisetteError.cryptoFailed))
+            return
+        }
+        let hexRaw = cipher.map { String(format: "%02X", $0) }.joined()
+
+        // NB 的混淆：hex 中的 'E' 换成 '-'
+        let body = hexRaw.replacingOccurrences(of: "E", with: "-")
+
+        var request = URLRequest(url: NBAnisetteClient.endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("XNZS/1 CFNetwork/1474 Darwin/23.0.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh-Hans;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.httpBody = body.data(using: .utf8)
+
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            if let error = error {
+                completion(.failure(error))
+                return
+            }
+            guard let data = data else {
+                completion(.failure(NBAnisetteError.emptyResponse))
+                return
+            }
+            // 响应是 base64(AES 密文)
+            let trimmed = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let cipherBytes = Data(base64Encoded: trimmed) else {
+                completion(.failure(NBAnisetteError.badBase64))
+                return
+            }
+            guard let plain = try? NBAnisetteClient.aesCBCDecrypt(cipherBytes),
+                  let envelope = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
+                completion(.failure(NBAnisetteError.cryptoFailed))
+                return
+            }
+            guard (envelope["code"] as? Int) == 0 else {
+                let code = envelope["code"] as? Int ?? -1
+                let msg = envelope["msg"] as? String ?? ""
+                completion(.failure(NBAnisetteError.serverRejected(code: code, message: msg)))
+                return
+            }
+            // data 有时是 JSON 字符串，有时是对象
+            var inner: [String: Any]?
+            if let dict = envelope["data"] as? [String: Any] {
+                inner = dict
+            } else if let str = envelope["data"] as? String,
+                      let d = str.data(using: .utf8),
+                      let dict = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                inner = dict
+            }
+            guard let payload = inner else {
+                completion(.failure(NBAnisetteError.noPayload))
+                return
+            }
+
+            // 转成 SideStore 认识的字段名
+            var out: [String: String] = [:]
+            let mapping: [(String, String)] = [
+                ("X-Apple-I-MD-M",        "X-Apple-I-MD-M"),
+                ("X-Apple-I-MD",          "X-Apple-I-MD"),
+                ("X-Apple-I-MD-LU",       "X-Apple-I-MD-LU"),
+                ("X-Apple-I-MD-RINFO",    "X-Apple-I-MD-RINFO"),
+                ("X-Mme-Device-Id",       "X-Mme-Device-Id"),
+                ("X-Apple-I-SRL-NO",      "X-Apple-I-SRL-NO"),
+                ("X-MMe-Client-Info",     "X-MMe-Client-Info"),
+                ("X-Apple-Locale",        "X-Apple-Locale"),
+                ("X-Apple-I-TimeZone",    "X-Apple-I-TimeZone"),
+                ("X-Apple-I-Client-Time", "X-Apple-I-Client-Time"),
+            ]
+            for (src, dst) in mapping {
+                if let v = payload[src] as? String, !v.isEmpty {
+                    out[dst] = v
+                }
+            }
+            guard out["X-Apple-I-MD"] != nil, out["X-Apple-I-MD-M"] != nil else {
+                completion(.failure(NBAnisetteError.incompletePayload))
+                return
+            }
+            completion(.success(out))
+        }.resume()
+    }
+
+    // MARK: - 加解密
+
+    private static func aesCBCEncrypt(_ data: [UInt8]) throws -> [UInt8] {
+        try crypt(data, operation: CCOperation(kCCEncrypt))
+    }
+
+    private static func aesCBCDecrypt(_ data: Data) throws -> Data {
+        // CCCrypt 带 kCCOptionPKCS7Padding 时会自动去掉填充
+        let out = try crypt([UInt8](data), operation: CCOperation(kCCDecrypt))
+        return Data(out)
+    }
+
+    private static func crypt(_ input: [UInt8], operation: CCOperation) throws -> [UInt8] {
+        var outLength = 0
+        var out = [UInt8](repeating: 0, count: input.count + kCCBlockSizeAES128)
+        let status = CCCrypt(
+            operation,
+            CCAlgorithm(kCCAlgorithmAES),
+            CCOptions(kCCOptionPKCS7Padding),
+            aesKey, aesKey.count,
+            aesIV,
+            input, input.count,
+            &out, out.count,
+            &outLength
+        )
+        guard status == kCCSuccess else {
+            throw NBAnisetteError.cryptoStatus(Int(status))
+        }
+        return Array(out.prefix(outLength))
+    }
+
+    // MARK: - MD5
+
+    private static func md5(_ bytes: [UInt8]) -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        CC_MD5(bytes, CC_LONG(bytes.count), &digest)
+        return digest
+    }
+
+    // MARK: - 设备 UDID 固化
+
+    /// 取一个稳定的 UDID：生成一次后持久化，保证每次启动一致。
+    /// NB 不校验 UDID 真伪，但 X-Mme-Device-Id 由它派生，
+    /// 所以必须是固定值，否则会触发 Apple 会话 machineID 不匹配。
+    public static func stableUDID() -> String {
+        let key = "NBAnisetteClient.stableUDID"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+            return saved
+        }
+        // 生成 25 位 hex，模仿真实设备 UDID 的形态
+        let generated = (0..<25).map { _ in String(format: "%X", Int.random(in: 0...15)) }.joined()
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }
+}
+
+public enum NBAnisetteError: LocalizedError {
+    case missingUDID
+    case cryptoFailed
+    case cryptoStatus(Int)
+    case emptyResponse
+    case badBase64
+    case noPayload
+    case incompletePayload
+    case serverRejected(code: Int, message: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingUDID:            return "NB anisette: UDID 未设置"
+        case .cryptoFailed:           return "NB anisette: 加解密失败"
+        case .cryptoStatus(let s):    return "NB anisette: CCCrypt 状态码 \(s)"
+        case .emptyResponse:          return "NB anisette: 服务器返回空"
+        case .badBase64:              return "NB anisette: 响应不是合法 base64"
+        case .noPayload:              return "NB anisette: 响应缺少 data"
+        case .incompletePayload:      return "NB anisette: anisette 字段不完整"
+        case .serverRejected(let c, let m): return "NB anisette: 服务器拒绝 code=\(c) \(m)"
+        }
+    }
+}

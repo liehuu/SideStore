@@ -56,8 +56,17 @@ class AnisetteViewModel: ObservableObject {
     static func getListOfServers(serverSource: String) async throws -> [Server] {
         var aniServers: [Server] = []
 
+        // MARK: NB 直连条目
+        // 本地内置，不依赖远程列表是否可用。选中后由 NBAnisetteClient
+        // 直接调 NB 的 /nb/app 取 anisette，不需要中转服务器。
+        var nbEntries = [Server]()
+        for idx in NBAnisetteClient.ServerIndex.allCases {
+            nbEntries.append(Server(name: idx.displayName, address: "nb://\(idx.rawValue)"))
+        }
+
         guard let url = URL(string: serverSource) else {
-            return aniServers
+            UserDefaults.standard.menuAnisetteServersList = nbEntries.map(\.address)
+            return nbEntries
         }
 
         // DO NOT use local cache when fetching anisette servers
@@ -78,6 +87,7 @@ class AnisetteViewModel: ObservableObject {
             let decoder = Foundation.JSONDecoder()
             let servers = try decoder.decode(AnisetteServerData.self, from: data)
             print("AnisetteViewModel: JSON Decode successful for sourceURL: \(serverSource) servers: \(servers)")
+            aniServers.append(contentsOf: nbEntries)
             aniServers.append(contentsOf: servers.servers)
             // Store server addresses as list
             UserDefaults.standard.menuAnisetteServersList = aniServers.map(\.address)
@@ -89,6 +99,11 @@ class AnisetteViewModel: ObservableObject {
                 print("AnisetteViewModel: Failed to decode JSON: \(decodingError.localizedDescription)")
             } else {
                 print("AnisetteViewModel: An unexpected error occurred: \(error.localizedDescription)")
+            }
+            // 远程列表拿不到时，至少保证 NB 条目还在
+            if !nbEntries.isEmpty {
+                UserDefaults.standard.menuAnisetteServersList = nbEntries.map(\.address)
+                return nbEntries
             }
             throw error // Propagate the error
         }
