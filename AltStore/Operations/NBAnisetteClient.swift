@@ -214,7 +214,7 @@ public final class NBAnisetteClient {
 
     /// 供服务器列表页使用的异步封装：优先实时拉 NB 的 loginServers，
     /// 失败则回退到内置的 ServerIndex 枚举（保证离线可用）。
-    public func serverListEntries() async -> [Server] {
+    func serverListEntries() async -> [Server] {
         udid = NBAnisetteClient.stableUDID()
         let live: [String]? = await withCheckedContinuation { cont in
             fetchLoginServers { result in
