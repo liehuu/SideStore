@@ -159,6 +159,13 @@ struct AnisetteServersView: View {
                                         .foregroundColor(.accentColor)
                                         .onAppear {
                                             UserDefaults.standard.menuAnisetteURL = server.address.wrappedValue
+                                            // 记下选中的 nb://N 对应哪台 NB 服务器（按名字），
+                                            // 续签时用来检测编号是否被 NB 重排过
+                                            if let addr = server.address.wrappedValue as? String,
+                                               addr.hasPrefix("nb://"), let idx = Int(addr.dropFirst(5)) {
+                                                let rawName = (server.name.wrappedValue as? String ?? "")
+                                                NBAnisetteClient.rememberSelection(name: rawName, index: idx)
+                                            }
                                             print(UserDefaults.synchronize(.standard)())
                                             print(UserDefaults.standard.menuAnisetteURL)
                                             print(server.address.wrappedValue)

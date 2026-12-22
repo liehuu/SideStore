@@ -227,6 +227,37 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
         }
     }
 
+    /// NB 通道的实际取数：先检测编号漂移（NB 重排过服务器列表），再取 anisette。
+    private func performNBAnisetteFetch(idx: Int, viewContext: UIViewController?) {
+        // 编号漂移检查：NB 重排服务器列表后，nb://N 可能已经指向另一台。
+        // 续签是后台跑的，用户看不到列表变化，所以这里把漂移暴露出来
+        // （日志 + toast），并把选中的名字记到新下标上，下次对得上就不再报。
+        if let drift = NBAnisetteClient.driftForServerIndex(idx) {
+            self.printOut("NB server index drift: nb://\(idx) now \"\(drift.current)\", expected \"\(drift.expected)\"")
+            self.showToast(viewContext: viewContext, message: "NB 服务器编号已变：nb://\(idx) 现在是「\(drift.current)」（原「\(drift.expected)」）")
+            if let newIdx = NBAnisetteClient.indexOfServerNamed(drift.expected) {
+                NBAnisetteClient.rememberSelection(name: drift.expected, index: newIdx)
+                self.printOut("NB selection re-pinned: \"\(drift.expected)\" → nb://\(newIdx)")
+            }
+        }
+
+        NBAnisetteClient.shared.fetchAnisetteData { result in
+            switch result {
+            case .success(let payload):
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: payload, options: [])
+                    try self.extractAnisetteData(data, nil, v3: false)
+                } catch let error as NSError {
+                    self.printOut("NB anisette parse failed: \(error.localizedDescription)")
+                    self.finish(.failure(error))
+                }
+            case .failure(let error):
+                self.printOut("NB anisette failed: \(error.localizedDescription)")
+                self.finish(.failure(error))
+            }
+        }
+    }
+
     private func tryNextServer(from serverUrls: [String], _ viewContext: UIViewController?,currentIndex: Int, completion: @escaping (String?, Error?) -> Void) {
         // Check if all URLs have been exhausted
         guard currentIndex < serverUrls.count else {
@@ -463,22 +494,17 @@ final class FetchAnisetteDataOperation: ResultOperation<ALTAnisetteData>, WebSoc
             if let host = url.host, let idx = Int(host) {
                 NBAnisetteClient.shared.serverIndex = idx
             }
-            self.printOut("NB direct anisette: serverIdx=\(NBAnisetteClient.shared.serverIndex)")
+            let idx = NBAnisetteClient.shared.serverIndex
+            self.printOut("NB direct anisette: serverIdx=\(idx)")
             NBAnisetteClient.shared.udid = NBAnisetteClient.stableUDID()
-            NBAnisetteClient.shared.fetchAnisetteData { result in
-                switch result {
-                case .success(let payload):
-                    do {
-                        let data = try JSONSerialization.data(withJSONObject: payload, options: [])
-                        try self.extractAnisetteData(data, nil, v3: false)
-                    } catch let error as NSError {
-                        self.printOut("NB anisette parse failed: \(error.localizedDescription)")
-                        self.finish(.failure(error))
-                    }
-                case .failure(let error):
-                    self.printOut("NB anisette failed: \(error.localizedDescription)")
-                    self.finish(.failure(error))
+
+            // 先静默拉一次 NB 的 loginServers 更新映射，再比对漂移。
+            // 续签是后台跑的，用户不会进列表页，所以漂移只能在这里发现。
+            NBAnisetteClient.shared.fetchLoginServers { namesResult in
+                if case .success(let names) = namesResult, !names.isEmpty {
+                    NBAnisetteClient.saveServerNameMap(names)
                 }
+                self.performNBAnisetteFetch(idx: idx, viewContext: viewContext)
             }
             return
         }

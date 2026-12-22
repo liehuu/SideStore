@@ -81,6 +81,11 @@ public final class NBAnisetteClient {
     /// NB 的 anisette 服务器索引。3 = iLoader（实测稳定）。
     public var serverIndex: Int = 3
 
+    /// 选中服务器的名字（NB 返回的原始名），用于检测编号漂移。
+    /// 存下来是为了在 NB 重排列表后判断 "nb://3" 是否还是原来那台。
+    public static let selectedNameDefaultsKey = "NBAnisetteClient.selectedServerName"
+    public static let serverNameMapDefaultsKey = "NBAnisetteClient.serverNameMap"
+
     /// 设备 UDID。NB 不校验真伪，但 X-Mme-Device-Id 由它派生，
     /// 所以必须固定，不能每次随机，否则 Apple 会话会因 machineID 变化失效。
     public var udid: String = ""
@@ -227,10 +232,68 @@ public final class NBAnisetteClient {
             }
         }
         if let live = live {
+            // 记下这次 live 列表，供续签时检测编号漂移
+            NBAnisetteClient.saveServerNameMap(live)
             return live.enumerated().map { Server(name: displayName(for: $0.element),
                                                    address: "nb://\($0.offset)") }
         }
         return ServerIndex.allCases.map { Server(name: $0.displayName, address: "nb://\($0.rawValue)") }
+    }
+
+    // MARK: - 服务器名字映射（检测编号漂移）
+
+    /// 保存 NB 的 loginServers 名单，下标即 serverIdx。
+    static func saveServerNameMap(_ names: [String]) {
+        UserDefaults.standard.set(names, forKey: NBAnisetteClient.serverNameMapDefaultsKey)
+    }
+
+    /// 上次拿到的名字映射。空数组表示还没缓存过。
+    static func serverNameMap() -> [String] {
+        UserDefaults.standard.stringArray(forKey: NBAnisetteClient.serverNameMapDefaultsKey) ?? []
+    }
+
+    /// 记下选中的 nb://N 对应哪台 NB 服务器（按名字），续签时检测编号漂移。
+    /// 列表页传进来的是显示名（带 "NB · " 前缀），这里统一剥掉，
+    /// 与 loginServers 里的原始名对齐。
+    static func rememberSelection(name: String, index: Int) {
+        var n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.hasPrefix("NB · ") { n.removeFirst(5) }
+        UserDefaults.standard.set(n, forKey: selectedNameDefaultsKey)
+        UserDefaults.standard.set(index, forKey: "NBAnisetteClient.selectedServerIndex")
+    }
+
+    static func selectedServerIndex() -> Int? {
+        let v = UserDefaults.standard.object(forKey: "NBAnisetteClient.selectedServerIndex")
+        return v as? Int
+    }
+
+    static func selectedServerName() -> String? {
+        UserDefaults.standard.string(forKey: selectedNameDefaultsKey)
+    }
+
+    /// 检查当前选中的 serverIdx 是否仍对应原来选的名字。
+    /// 返回 (当前名字, 期望名字)；没记录过名字时返回 nil。
+    static func driftForServerIndex(_ index: Int) -> (current: String, expected: String)? {
+        let map = serverNameMap()
+        guard index >= 0, index < map.count else { return nil }
+        let current = map[index]
+        guard let expected = selectedServerName(), !expected.isEmpty else {
+            // 升级前选中的（没记过名字）：用当前映射补上基线
+            UserDefaults.standard.set(current, forKey: selectedNameDefaultsKey)
+            UserDefaults.standard.set(index, forKey: "NBAnisetteClient.selectedServerIndex")
+            return nil
+        }
+        // 只比对"用户当时选中的那个下标"。如果用户之后换了别的 nb://N，
+        // rememberSelection 会更新索引，这里就不该拿旧名字比较旧下标。
+        if let selIndex = selectedServerIndex(), selIndex != index {
+            return nil
+        }
+        return current == expected ? nil : (current, expected)
+    }
+
+    /// 在映射里找某个名字当前的下标。
+    static func indexOfServerNamed(_ name: String) -> Int? {
+        serverNameMap().firstIndex { $0 == name }
     }
 
     /// NB 返回的名字可能很长 / 重复，这里只做轻微规整；保持原样以便用户辨认。
